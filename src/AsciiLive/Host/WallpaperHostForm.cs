@@ -85,7 +85,9 @@ public sealed class WallpaperHostForm : Form
     }
 
     // Achtung: Handle nur lesen, wenn es existiert – sonst würde WinForms ein neues Fenster erzeugen.
-    public bool IsEmbeddedAlive => _testWindow || (_target != null && !IsDisposed && IsHandleCreated && DesktopEmbedder.IsAlive(Handle, _target));
+    public bool HasLiveWindow => !IsDisposed && IsHandleCreated && NativeMethods.IsWindow(Handle);
+
+    public bool IsEmbeddedAlive => _testWindow || (_target != null && HasLiveWindow && DesktopEmbedder.IsAlive(Handle, _target));
 
     public void Reposition()
     {

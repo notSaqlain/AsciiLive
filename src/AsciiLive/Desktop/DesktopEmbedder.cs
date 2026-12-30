@@ -87,24 +87,34 @@ public static class DesktopEmbedder
     /// </summary>
     public static bool Attach(IntPtr hwnd, DesktopTarget target, Rectangle screenBounds)
     {
+        if (!IsWindow(hwnd) || !IsWindow(target.Parent))
+            return false;
+
         var style = GetStyle(hwnd, GWL_STYLE);
-        style &= ~(WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
-        style |= WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
-        SetStyle(hwnd, GWL_STYLE, style);
+        var newStyle = (style & ~(WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX))
+                       | WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
+        if (newStyle != style) SetStyle(hwnd, GWL_STYLE, newStyle);
 
         var ex = GetStyle(hwnd, GWL_EXSTYLE);
-        ex &= ~WS_EX_APPWINDOW;
-        ex |= WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-        if (target.Layered) ex |= WS_EX_LAYERED;
-        SetStyle(hwnd, GWL_EXSTYLE, ex);
+        var newEx = (ex & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        if (target.Layered) newEx |= WS_EX_LAYERED;
+        if (newEx != ex) SetStyle(hwnd, GWL_EXSTYLE, newEx);
         if (target.Layered) SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
 
-        if (SetParent(hwnd, target.Parent) == IntPtr.Zero && GetParent(hwnd) != target.Parent)
+        if (GetParent(hwnd) != target.Parent &&
+            SetParent(hwnd, target.Parent) == IntPtr.Zero && GetParent(hwnd) != target.Parent)
             return false;
 
         Reposition(hwnd, target, screenBounds);
         return GetParent(hwnd) == target.Parent;
     }
+
+    /// <summary>Prüft, ob das Ziel-Elternfenster (und bei Raised auch SHELLDLL_DefView) noch gültig und sichtbar ist.</summary>
+    public static bool IsTargetValid(DesktopTarget? target) =>
+        target != null &&
+        IsWindow(target.Parent) &&
+        IsWindowVisible(target.Parent) &&
+        (!target.Raised || (IsWindow(target.InsertAfter) && GetParent(target.InsertAfter) == target.Parent));
 
     public static void Reposition(IntPtr hwnd, DesktopTarget target, Rectangle screenBounds)
     {
@@ -115,9 +125,32 @@ public static class DesktopEmbedder
             SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
     }
 
-    /// <summary>Prüft, ob das Elternfenster noch existiert (Explorer kann neu starten).</summary>
-    public static bool IsAlive(IntPtr hwnd, DesktopTarget target) =>
-        IsWindow(target.Parent) && IsWindow(hwnd) && GetParent(hwnd) == target.Parent;
+    /// <summary>
+    /// Prüft, ob die Einbettung noch intakt ist (Explorer kann neu starten oder beim Wechsel
+    /// virtueller Desktops WorkerW verstecken bzw. vor unser Fenster schieben).
+    /// </summary>
+    public static bool IsAlive(IntPtr hwnd, DesktopTarget target)
+    {
+        if (!IsWindow(target.Parent) || !IsWindow(hwnd) || GetParent(hwnd) != target.Parent)
+            return false;
+        if (!IsWindowVisible(target.Parent) || !IsWindowVisible(hwnd))
+            return false;
+        if (target.Raised)
+        {
+            // Direkt unter SHELLDLL_DefView prüfen; bei mehreren Monitoren liegen unsere eigenen
+            // Wallpaper-Fenster hintereinander. Sobald WorkerW (oder ein fremdes Fenster) davor rutscht -> false.
+            var ownPid = (uint)Environment.ProcessId;
+            var next = GetWindow(target.InsertAfter, GW_HWNDNEXT);
+            while (next != IntPtr.Zero && next != hwnd)
+            {
+                GetWindowThreadProcessId(next, out var pid);
+                if (pid != ownPid) return false;
+                next = GetWindow(next, GW_HWNDNEXT);
+            }
+            if (next != hwnd) return false;
+        }
+        return true;
+    }
 
     /// <summary>
     /// Setzt das aktuelle Windows-Hintergrundbild erneut, damit Explorer neu zeichnet

@@ -22,7 +22,7 @@ public sealed class TrayApp : ApplicationContext
     private readonly NotifyIcon _tray;
     private readonly ContextMenuStrip _menu = new();
     private readonly DesktopVisibilityWatcher _watcher = new();
-    private readonly System.Windows.Forms.Timer _health = new() { Interval = 2000 };
+    private readonly System.Windows.Forms.Timer _health = new() { Interval = 500 };
     private readonly System.Windows.Forms.Timer _displayDebounce = new() { Interval = 1200 };
     private readonly SynchronizationContext _ui;
     private readonly Audio.AudioSpectrum _audio = new();
@@ -214,8 +214,7 @@ public sealed class TrayApp : ApplicationContext
             }
         }
 
-        if (!testWindow && wanted.Any(x => x.Wallpaper != null) &&
-            (_target == null || !NativeMethods.IsWindow(_target.Parent)))
+        if (!testWindow && wanted.Any(x => x.Wallpaper != null) && !DesktopEmbedder.IsTargetValid(_target))
         {
             _target = DesktopEmbedder.Find(Settings.EmbedMode);
             if (_target == null)
@@ -661,14 +660,66 @@ public sealed class TrayApp : ApplicationContext
     private void CheckHealth()
     {
         if (_exiting || Settings.EmbedMode == EmbedMode.Window) return;
-        bool wantsAny = Slots().Any(m => Library.Find(WallpaperIdFor(m.Key)) != null);
-        if (!wantsAny) return;
-        bool healthy = _hosts.Count > 0 && _hosts.Values.All(h => h.IsEmbeddedAlive) &&
-                       Slots().All(m => Library.Find(WallpaperIdFor(m.Key)) == null || _hosts.ContainsKey(m.Key));
-        if (healthy) { _restartAttempts = 0; return; }
-        if (_restartAttempts++ > 30) return; // nach ca. einer Minute aufgeben, um keine Endlosschleife zu bauen
+        var wanted = Slots().Where(m => Library.Find(WallpaperIdFor(m.Key)) != null).ToList();
+        if (wanted.Count == 0) return;
+
+        bool allPresent = _hosts.Count == wanted.Count &&
+                          wanted.All(m => _hosts.TryGetValue(m.Key, out var h) && h.Area == m.Area);
+        if (allPresent && _hosts.Values.All(h => h.IsEmbeddedAlive))
+        {
+            _restartAttempts = 0;
+            return;
+        }
+
+        if (_restartAttempts++ > 120) return; // nach ca. einer Minute aufgeben, um keine Endlosschleife zu bauen
+
+        if (allPresent && TryReattachHosts())
+        {
+            _restartAttempts = 0;
+            _watcher.Check();
+            return;
+        }
+
         Debug.WriteLine("Einbettung verloren – bette neu ein");
         Sync(rebuild: true);
+    }
+
+    /// <summary>
+    /// Versucht, vorhandene Wallpaper-Fenster ohne WebView2-Neustart wieder hinter die Symbole
+    /// zu hängen (z. B. nach Wechsel des virtuellen Desktops).
+    /// </summary>
+    private bool TryReattachHosts()
+    {
+        if (_hosts.Count == 0 || !_hosts.Values.All(h => h.HasLiveWindow)) return false;
+        if (NativeMethods.FindWindow("Progman", null) == IntPtr.Zero) return false;
+
+        // Schnellpfad (z. B. Win11 24H2+ Raised-Modus): Ziel ist noch gültig, nur Z-Order/Sichtbarkeit wiederherstellen.
+        if (DesktopEmbedder.IsTargetValid(_target))
+        {
+            bool ok = true;
+            foreach (var h in _hosts.Values)
+            {
+                if (!h.Embed(_target!)) ok = false;
+            }
+            if (ok && _hosts.Values.All(h => h.IsEmbeddedAlive))
+            {
+                Debug.WriteLine("Einbettung in-place wiederhergestellt (Reposition)");
+                return true;
+            }
+        }
+
+        // Ziel neu ermitteln (z. B. Classic-Modus nach WorkerW-Wechsel) und bestehende Fenster umhängen.
+        var fresh = DesktopEmbedder.Find(Settings.EmbedMode);
+        if (fresh == null) return false;
+        _target = fresh;
+        foreach (var h in _hosts.Values)
+        {
+            if (!h.Embed(fresh)) return false;
+        }
+        if (!_hosts.Values.All(h => h.IsEmbeddedAlive)) return false;
+
+        Debug.WriteLine("Einbettung in-place wiederhergestellt (" + fresh.Description + ")");
+        return true;
     }
 
     private void OnDisplayChanged(object? sender, EventArgs e) =>

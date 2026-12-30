@@ -42,6 +42,8 @@ internal static class NativeMethods
     public static readonly IntPtr HWND_TOP = IntPtr.Zero;
     public static readonly IntPtr HWND_BOTTOM = new(1);
 
+    public const uint GW_HWNDNEXT = 2;
+
     public const uint LWA_ALPHA = 0x2;
 
     public const uint SPI_GETDESKWALLPAPER = 0x0073;
@@ -94,6 +96,9 @@ internal static class NativeMethods
 
     [DllImport("user32.dll")]
     public static extern IntPtr GetParent(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetWindow(IntPtr hWnd, uint cmd);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
